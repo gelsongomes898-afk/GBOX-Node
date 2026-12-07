@@ -21,36 +21,34 @@ class NodeStorage(context: Context) {
 
     fun getOrCreateDeviceId(): String {
         val existing = prefs.getString(KEY_DEVICE_ID, null)
-        if (!existing.isNullOrBlank()) {
-            return existing
-        }
+        if (!existing.isNullOrBlank()) return existing
         val created = "gbox-${UUID.randomUUID()}"
         prefs.edit().putString(KEY_DEVICE_ID, created).apply()
         return created
     }
 
-    fun getNodeKey(): String {
-        return prefs.getString(KEY_NODE_KEY, "") ?: ""
-    }
+    fun getNodeKey(): String = prefs.getString(KEY_NODE_KEY, "") ?: ""
 
     fun saveNodeKey(key: String) {
         prefs.edit().putString(KEY_NODE_KEY, key.trim()).apply()
     }
 
-    fun isRegistered(): Boolean {
-        return prefs.getBoolean(KEY_IS_REGISTERED, false)
-    }
+    fun isRegistered(): Boolean = prefs.getBoolean(KEY_IS_REGISTERED, false)
 
     fun setRegistered(registered: Boolean) {
         prefs.edit().putBoolean(KEY_IS_REGISTERED, registered).apply()
     }
 
-    fun isKeyActivated(): Boolean {
-        return prefs.getBoolean(KEY_IS_ACTIVATED, false)
-    }
+    fun isKeyActivated(): Boolean = prefs.getBoolean(KEY_IS_ACTIVATED, false)
 
     fun setKeyActivated(activated: Boolean) {
         prefs.edit().putBoolean(KEY_IS_ACTIVATED, activated).apply()
+    }
+
+    fun isTasksAuthorized(): Boolean = prefs.getBoolean(KEY_TASKS_AUTHORIZED, false)
+
+    fun setTasksAuthorized(authorized: Boolean) {
+        prefs.edit().putBoolean(KEY_TASKS_AUTHORIZED, authorized).apply()
     }
 
     fun getSavedConnectionState(): ConnectionState {
@@ -66,6 +64,7 @@ class NodeStorage(context: Context) {
             .remove(KEY_NODE_KEY)
             .putBoolean(KEY_IS_REGISTERED, false)
             .putBoolean(KEY_IS_ACTIVATED, false)
+            .putBoolean(KEY_TASKS_AUTHORIZED, false)
             .putString(KEY_CONNECTION_STATE, ConnectionState.DESCONECTADO.name)
             .apply()
     }
@@ -75,6 +74,7 @@ class NodeStorage(context: Context) {
         private const val KEY_NODE_KEY = "node_key"
         private const val KEY_IS_REGISTERED = "is_registered"
         private const val KEY_IS_ACTIVATED = "is_key_activated"
+        private const val KEY_TASKS_AUTHORIZED = "tasks_authorized"
         private const val KEY_CONNECTION_STATE = "connection_state"
     }
 }
