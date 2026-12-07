@@ -15,6 +15,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -30,17 +31,22 @@ class MainActivity : Activity() {
     private val buttonPurple = Color.rgb(65, 28, 94)
     private val primaryButtonPurple = Color.rgb(122, 26, 184)
     private val dangerButtonBg = Color.rgb(92, 24, 42)
+    private val authOnBg = Color.rgb(34, 96, 58)
+    private val authOffBg = Color.rgb(55, 48, 68)
 
     private lateinit var storage: NodeStorage
     private lateinit var apiClient: GboxApiClient
     private lateinit var deviceId: String
 
     private val networkExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val jobExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var connectionState: ConnectionState = ConnectionState.DESCONECTADO
     private var isRequestInProgress: Boolean = false
+    @Volatile private var isJobRunning: Boolean = false
     private var lastHeartbeatText: String = "Nenhum heartbeat enviado ainda"
+    private var lastJobText: String = "Nenhuma tarefa executada ainda"
     private var feedbackText: String = "Conexão manual: toque em + ADICIONAR AO GBOX quando quiser conectar."
 
     private lateinit var status: TextView
@@ -51,6 +57,7 @@ class MainActivity : Activity() {
 
     private lateinit var keyInput: EditText
     private lateinit var addButton: Button
+    private lateinit var authorizeTasksButton: Button
     private lateinit var pauseButton: Button
     private lateinit var resumeButton: Button
     private lateinit var disconnectButton: Button
@@ -64,6 +71,16 @@ class MainActivity : Activity() {
         }
     }
 
+    private val jobPollRunnable = object : Runnable {
+        override fun run() {
+            if (connectionState == ConnectionState.CONECTADO && storage.isTasksAuthorized() && !isJobRunning) {
+                pollAndRunJob()
+            } else if (connectionState == ConnectionState.CONECTADO && storage.isTasksAuthorized()) {
+                scheduleNextJobPoll()
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -71,7 +88,6 @@ class MainActivity : Activity() {
         apiClient = GboxApiClient(applicationContext)
         deviceId = storage.getOrCreateDeviceId()
 
-        // Conexão sempre manual ao abrir o app (não cadastra nem conecta automaticamente)
         connectionState = if (storage.getSavedConnectionState() == ConnectionState.PAUSADO && storage.isRegistered()) {
             ConnectionState.PAUSADO
         } else {
@@ -94,9 +110,7 @@ class MainActivity : Activity() {
         page.addView(card(status))
         page.addView(spacer(10))
 
-        // Seção de Conexão GBOX Cloud
         page.addView(label("CONEXÃO GBOX CLOUD", 20f, Color.WHITE, true))
-
         connectionDetails = label("", 14f, Color.LTGRAY, false)
         page.addView(card(connectionDetails))
         page.addView(spacer(8))
@@ -118,27 +132,23 @@ class MainActivity : Activity() {
         page.addView(card(feedbackView))
         page.addView(spacer(10))
 
-        addButton = largePrimaryButton("+ ADICIONAR AO GBOX") {
-            onAddOrConnectClicked()
-        }
+        addButton = largePrimaryButton("+ ADICIONAR AO GBOX") { onAddOrConnectClicked() }
         page.addView(addButton)
         page.addView(spacer(8))
 
-        pauseButton = modeButton("Pausar Node") {
-            pauseNode()
-        }
+        authorizeTasksButton = actionButton("AUTORIZAR TAREFAS: NÃO", authOffBg) { toggleTasksAuthorization() }
+        page.addView(authorizeTasksButton)
+        page.addView(spacer(8))
+
+        pauseButton = modeButton("Pausar Node") { pauseNode() }
         page.addView(pauseButton)
         page.addView(spacer(8))
 
-        resumeButton = modeButton("Retomar Node") {
-            resumeNode()
-        }
+        resumeButton = modeButton("Retomar Node") { resumeNode() }
         page.addView(resumeButton)
         page.addView(spacer(8))
 
-        disconnectButton = actionButton("Desconectar", dangerButtonBg) {
-            disconnectNode()
-        }
+        disconnectButton = actionButton("Desconectar", dangerButtonBg) { disconnectNode() }
         page.addView(disconnectButton)
         page.addView(spacer(8))
 
@@ -148,7 +158,6 @@ class MainActivity : Activity() {
         page.addView(resetLocalButton)
         page.addView(spacer(14))
 
-        // Seção original: Dispositivo
         page.addView(label("DISPOSITIVO", 20f, Color.WHITE, true))
         page.addView(
             card(
@@ -165,39 +174,28 @@ class MainActivity : Activity() {
         )
         page.addView(spacer(10))
 
-        // Seção original: Memória RAM
         page.addView(label("MEMÓRIA RAM", 20f, Color.WHITE, true))
         ramInfoView = label(memoryText(), 14f, Color.LTGRAY, false)
         page.addView(card(ramInfoView))
         page.addView(spacer(10))
 
-        // Seção original: Modo de Operação
         page.addView(label("MODO DE OPERAÇÃO", 20f, Color.WHITE, true))
         modeInfo = label("Modo atual: Normal", 16f, Color.WHITE, true)
         page.addView(card(modeInfo))
         page.addView(spacer(6))
 
-        page.addView(modeButton("Normal") {
-            setMode("Normal")
-        })
+        page.addView(modeButton("Normal") { setMode("Normal") })
         page.addView(spacer(6))
-
-        page.addView(modeButton("Modo Node") {
-            setMode("Node (teste local)")
-        })
+        page.addView(modeButton("Modo Node") { setMode("Node (teste local)") })
         page.addView(spacer(6))
-
-        page.addView(modeButton("Pausado") {
-            setMode("Pausado")
-        })
+        page.addView(modeButton("Pausado") { setMode("Pausado") })
         page.addView(spacer(12))
 
         page.addView(
             card(
                 label(
                     "GBOX Node 0.1.0\n\n" +
-                        "Cadastro manual e monitoramento de heartbeat conectados ao GBOX Cloud. " +
-                        "Ainda não executa tarefas distribuídas em segundo plano.",
+                        "Conexão manual e execução de tarefas apenas quando autorizado pelo proprietário do aparelho.",
                     13f,
                     Color.LTGRAY,
                     false
@@ -209,28 +207,46 @@ class MainActivity : Activity() {
 
         if (storage.isRegistered()) {
             feedbackText = if (connectionState == ConnectionState.PAUSADO) {
-                "Dispositivo já cadastrado localmente e pausado. Toque em Retomar Node para enviar heartbeats."
+                "Dispositivo já cadastrado e pausado. Toque em Retomar Node para continuar."
             } else {
-                "Dispositivo já cadastrado localmente. Toque em + ADICIONAR AO GBOX para conectar manualmente."
+                "Dispositivo já cadastrado. Toque em + ADICIONAR AO GBOX para conectar manualmente."
             }
         }
 
         refreshUi()
     }
 
+    private fun toggleTasksAuthorization() {
+        val next = !storage.isTasksAuthorized()
+        storage.setTasksAuthorized(next)
+        if (next) {
+            feedbackText = if (connectionState == ConnectionState.CONECTADO) {
+                "Execução de tarefas autorizada! Verificando fila no servidor..."
+            } else {
+                "Execução de tarefas autorizada. Conecte para receber tarefas."
+            }
+            refreshUi()
+            if (connectionState == ConnectionState.CONECTADO) {
+                mainHandler.removeCallbacks(jobPollRunnable)
+                mainHandler.post(jobPollRunnable)
+            }
+        } else {
+            stopJobPolling()
+            feedbackText = "Execução de tarefas desautorizada pelo proprietário."
+            refreshUi()
+        }
+    }
+
     private fun onAddOrConnectClicked() {
         if (isRequestInProgress) return
-
         val key = keyInput.text.toString().trim()
         if (key.isEmpty()) {
             feedbackText = "Informe a chave de ativação (key) antes de conectar ao GBOX."
             refreshUi()
             return
         }
-
         storage.saveNodeKey(key)
 
-        // Se já está cadastrado localmente com esta chave, não cadastra de novo: apenas conecta via heartbeat
         if (storage.isRegistered()) {
             connectWithHeartbeat(key, "Reconectando ao GBOX Cloud...")
             return
@@ -257,25 +273,14 @@ class MainActivity : Activity() {
                         }
                         return@execute
                     }
-                    is ApiResult.Success -> {
-                        storage.setKeyActivated(true)
-                    }
+                    is ApiResult.Success -> storage.setKeyActivated(true)
                 }
             }
 
-            when (val registerResult = apiClient.registerNode(
-                key = key,
-                deviceId = deviceId,
-                manufacturer = manufacturer,
-                model = model,
-                androidVersion = androidVersion,
-                architecture = architecture
-            )) {
+            when (val registerResult = apiClient.registerNode(key, deviceId, manufacturer, model, androidVersion, architecture)) {
                 is ApiResult.Success -> {
                     storage.setRegistered(true)
                     storage.saveConnectionState(ConnectionState.CONECTADO)
-
-                    // Envia o primeiro heartbeat para confirmar presença online
                     val hbResult = apiClient.sendHeartbeat(key, deviceId)
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
@@ -285,9 +290,10 @@ class MainActivity : Activity() {
                             lastHeartbeatText = "Último heartbeat: ${currentTimeText()}"
                             feedbackText = "Dispositivo cadastrado e conectado ao GBOX Cloud."
                         } else if (hbResult is ApiResult.Error) {
-                            feedbackText = "Cadastrado com sucesso, mas o heartbeat inicial falhou: ${hbResult.message}"
+                            feedbackText = "Cadastrado, mas heartbeat inicial falhou: ${hbResult.message}"
                         }
                         scheduleNextHeartbeat()
+                        scheduleNextJobPoll()
                         refreshUi()
                     }
                 }
@@ -319,6 +325,7 @@ class MainActivity : Activity() {
                         lastHeartbeatText = "Último heartbeat: ${currentTimeText()}"
                         feedbackText = "Conectado ao GBOX Cloud."
                         scheduleNextHeartbeat()
+                        scheduleNextJobPoll()
                         refreshUi()
                     }
                 }
@@ -341,7 +348,7 @@ class MainActivity : Activity() {
     private fun sendHeartbeatTick() {
         val key = storage.getNodeKey()
         if (key.isBlank() || !storage.isRegistered()) {
-            stopHeartbeatLoop()
+            stopLoops()
             connectionState = ConnectionState.DESCONECTADO
             storage.saveConnectionState(ConnectionState.DESCONECTADO)
             refreshUi()
@@ -351,19 +358,16 @@ class MainActivity : Activity() {
         networkExecutor.execute {
             val result = apiClient.sendHeartbeat(key, deviceId)
             runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                if (connectionState != ConnectionState.CONECTADO) return@runOnUiThread
-
+                if (isFinishing || isDestroyed || connectionState != ConnectionState.CONECTADO) return@runOnUiThread
                 when (result) {
                     is ApiResult.Success -> {
                         lastHeartbeatText = "Último heartbeat: ${currentTimeText()}"
-                        feedbackText = "Heartbeat enviado com sucesso."
                         scheduleNextHeartbeat()
                     }
                     is ApiResult.Error -> {
                         feedbackText = "Falha no heartbeat: ${result.message}"
                         if (result.isAuthError) {
-                            stopHeartbeatLoop()
+                            stopLoops()
                             connectionState = ConnectionState.DESCONECTADO
                             storage.saveConnectionState(ConnectionState.DESCONECTADO)
                         } else {
@@ -376,12 +380,85 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun pollAndRunJob() {
+        val key = storage.getNodeKey()
+        if (key.isBlank() || !storage.isRegistered() || !storage.isTasksAuthorized()) return
+
+        isJobRunning = true
+        jobExecutor.execute {
+            try {
+                when (val pollResult = apiClient.pollNextJob(key, deviceId)) {
+                    is ApiResult.Error -> {
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
+                            feedbackText = "Erro ao buscar tarefa: ${pollResult.message}"
+                            if (pollResult.isAuthError) {
+                                stopLoops()
+                                connectionState = ConnectionState.DESCONECTADO
+                                storage.saveConnectionState(ConnectionState.DESCONECTADO)
+                            } else {
+                                scheduleNextJobPoll()
+                            }
+                            refreshUi()
+                        }
+                    }
+                    is ApiResult.Success -> {
+                        val root = JSONObject(pollResult.body)
+                        val hasJob = root.optBoolean("has_job", false)
+                        val jobObj = root.optJSONObject("job")
+                        if (!hasJob || jobObj == null) {
+                            runOnUiThread {
+                                if (isFinishing || isDestroyed) return@runOnUiThread
+                                scheduleNextJobPoll()
+                            }
+                            return@execute
+                        }
+
+                        val jobId = jobObj.optString("job_id", "")
+                        val taskType = jobObj.optString("task_type", "")
+                        val payload = jobObj.optJSONObject("payload") ?: JSONObject()
+
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
+                            feedbackText = "Executando tarefa $jobId ($taskType)..."
+                            refreshUi()
+                        }
+
+                        val outcome = JobRunner.execute(taskType, payload)
+                        val submitResult = apiClient.completeJob(
+                            key = key,
+                            deviceId = deviceId,
+                            jobId = jobId,
+                            success = outcome.success,
+                            result = outcome.result,
+                            error = outcome.error,
+                            durationMs = outcome.durationMs
+                        )
+
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
+                            lastJobText = "Última tarefa: $jobId ($taskType) • ${outcome.durationMs} ms • ${if (outcome.success) "OK" else "Falha"}"
+                            feedbackText = when (submitResult) {
+                                is ApiResult.Success -> "Tarefa $jobId concluída em ${outcome.durationMs} ms e enviada ao servidor."
+                                is ApiResult.Error -> "Tarefa executada, mas falhou ao enviar: ${submitResult.message}"
+                            }
+                            scheduleNextJobPoll()
+                            refreshUi()
+                        }
+                    }
+                }
+            } finally {
+                isJobRunning = false
+            }
+        }
+    }
+
     private fun pauseNode() {
-        stopHeartbeatLoop()
+        stopLoops()
         connectionState = ConnectionState.PAUSADO
         storage.saveConnectionState(ConnectionState.PAUSADO)
         modeInfo.text = "Modo atual: Pausado"
-        feedbackText = "Node pausado. O envio periódico de heartbeats foi interrompido."
+        feedbackText = "Node pausado. Heartbeats e tarefas interrompidos."
         refreshUi()
     }
 
@@ -402,7 +479,7 @@ class MainActivity : Activity() {
     }
 
     private fun disconnectNode() {
-        stopHeartbeatLoop()
+        stopLoops()
         connectionState = ConnectionState.DESCONECTADO
         storage.saveConnectionState(ConnectionState.DESCONECTADO)
         modeInfo.text = "Modo atual: Normal"
@@ -411,24 +488,37 @@ class MainActivity : Activity() {
     }
 
     private fun resetLocalRegistration() {
-        stopHeartbeatLoop()
+        stopLoops()
         storage.clearRegistration()
         connectionState = ConnectionState.DESCONECTADO
         keyInput.setText("")
         lastHeartbeatText = "Nenhum heartbeat enviado ainda"
+        lastJobText = "Nenhuma tarefa executada ainda"
         feedbackText = "Cadastro local limpo. Informe uma chave e toque em + ADICIONAR AO GBOX."
         refreshUi()
     }
 
     private fun scheduleNextHeartbeat() {
-        stopHeartbeatLoop()
+        mainHandler.removeCallbacks(heartbeatRunnable)
         if (connectionState == ConnectionState.CONECTADO) {
             mainHandler.postDelayed(heartbeatRunnable, GboxConfig.HEARTBEAT_INTERVAL_MS)
         }
     }
 
-    private fun stopHeartbeatLoop() {
+    private fun scheduleNextJobPoll() {
+        stopJobPolling()
+        if (connectionState == ConnectionState.CONECTADO && storage.isTasksAuthorized()) {
+            mainHandler.postDelayed(jobPollRunnable, GboxConfig.JOB_POLL_INTERVAL_MS)
+        }
+    }
+
+    private fun stopJobPolling() {
+        mainHandler.removeCallbacks(jobPollRunnable)
+    }
+
+    private fun stopLoops() {
         mainHandler.removeCallbacks(heartbeatRunnable)
+        stopJobPolling()
     }
 
     private fun setMode(value: String) {
@@ -442,13 +532,10 @@ class MainActivity : Activity() {
 
     private fun refreshUi() {
         val registered = storage.isRegistered()
+        val tasksOn = storage.isTasksAuthorized()
         val arch = Build.SUPPORTED_ABIS.firstOrNull() ?: "Desconhecida"
 
-        status.text = when (connectionState) {
-            ConnectionState.CONECTADO -> "● ${connectionState.label}"
-            ConnectionState.PAUSADO -> "● ${connectionState.label}"
-            ConnectionState.DESCONECTADO -> "● ${connectionState.label}"
-        }
+        status.text = "● ${connectionState.label}"
         status.setTextColor(
             when (connectionState) {
                 ConnectionState.CONECTADO -> Color.GREEN
@@ -460,35 +547,34 @@ class MainActivity : Activity() {
         connectionDetails.text =
             "Estado da conexão: ${connectionState.label}\n" +
             "Cadastro local: ${if (registered) "Salvo" else "Não cadastrado"}\n" +
+            "Tarefas autorizadas: ${if (tasksOn) "SIM" else "NÃO"}\n" +
             "Device ID: $deviceId\n" +
-            "Modelo: ${Build.MODEL}\n" +
-            "Android: ${Build.VERSION.RELEASE}\n" +
-            "Arquitetura: $arch\n" +
+            "Modelo: ${Build.MODEL} | Android ${Build.VERSION.RELEASE} | $arch\n" +
             "RAM: ${shortRamSummary()}\n" +
-            lastHeartbeatText
+            "$lastHeartbeatText\n" +
+            lastJobText
 
         ramInfoView.text = memoryText()
         feedbackView.text = feedbackText
 
         keyInput.isEnabled = !registered && !isRequestInProgress
 
+        authorizeTasksButton.text = if (tasksOn) "AUTORIZAR TAREFAS: SIM" else "AUTORIZAR TAREFAS: NÃO"
+        authorizeTasksButton.setBackgroundColor(if (tasksOn) authOnBg else authOffBg)
+
         addButton.isEnabled = !isRequestInProgress && connectionState == ConnectionState.DESCONECTADO
-        addButton.alpha = if (addButton.isEnabled) 1.0f else 0.45f
+        addButton.alpha = if (addButton.isEnabled) 1f else 0.45f
 
         pauseButton.isEnabled = !isRequestInProgress && connectionState == ConnectionState.CONECTADO
-        pauseButton.alpha = if (pauseButton.isEnabled) 1.0f else 0.45f
+        pauseButton.alpha = if (pauseButton.isEnabled) 1f else 0.45f
 
         resumeButton.isEnabled = !isRequestInProgress && registered && connectionState == ConnectionState.PAUSADO
-        resumeButton.alpha = if (resumeButton.isEnabled) 1.0f else 0.45f
+        resumeButton.alpha = if (resumeButton.isEnabled) 1f else 0.45f
 
         disconnectButton.isEnabled = !isRequestInProgress && connectionState != ConnectionState.DESCONECTADO
-        disconnectButton.alpha = if (disconnectButton.isEnabled) 1.0f else 0.45f
+        disconnectButton.alpha = if (disconnectButton.isEnabled) 1f else 0.45f
 
-        resetLocalButton.visibility = if (registered && connectionState == ConnectionState.DESCONECTADO) {
-            View.VISIBLE
-        } else {
-            View.GONE
-        }
+        resetLocalButton.visibility = if (registered && connectionState == ConnectionState.DESCONECTADO) View.VISIBLE else View.GONE
         resetLocalButton.isEnabled = !isRequestInProgress
     }
 
@@ -496,27 +582,19 @@ class MainActivity : Activity() {
         val manager = getSystemService(ACTIVITY_SERVICE) as ActivityManager
         val info = ActivityManager.MemoryInfo()
         manager.getMemoryInfo(info)
-
         val total = info.totalMem / (1024 * 1024)
         val available = info.availMem / (1024 * 1024)
-
-        return "RAM total: $total MB\n" +
-            "RAM disponível: $available MB\n" +
-            "RAM em uso aproximada: ${total - available} MB"
+        return "RAM total: $total MB\nRAM disponível: $available MB\nRAM em uso aproximada: ${total - available} MB"
     }
 
     private fun shortRamSummary(): String {
         val manager = getSystemService(ACTIVITY_SERVICE) as ActivityManager
         val info = ActivityManager.MemoryInfo()
         manager.getMemoryInfo(info)
-        val total = info.totalMem / (1024 * 1024)
-        val available = info.availMem / (1024 * 1024)
-        return "$available MB livres / $total MB"
+        return "${info.availMem / (1024 * 1024)} MB livres / ${info.totalMem / (1024 * 1024)} MB"
     }
 
-    private fun currentTimeText(): String {
-        return SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
-    }
+    private fun currentTimeText(): String = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
 
     private fun largePrimaryButton(text: String, action: () -> Unit): Button {
         return Button(this).apply {
@@ -530,9 +608,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun modeButton(text: String, action: () -> Unit): Button {
-        return actionButton(text, buttonPurple, action)
-    }
+    private fun modeButton(text: String, action: () -> Unit): Button = actionButton(text, buttonPurple, action)
 
     private fun actionButton(text: String, bgColor: Int, action: () -> Unit): Button {
         return Button(this).apply {
@@ -549,9 +625,7 @@ class MainActivity : Activity() {
             this.text = text
             textSize = size
             setTextColor(color)
-            if (bold) {
-                setTypeface(typeface, Typeface.BOLD)
-            }
+            if (bold) setTypeface(typeface, Typeface.BOLD)
             setPadding(dp(4), dp(4), dp(4), dp(4))
         }
     }
@@ -565,19 +639,14 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun spacer(dpHeight: Int): View {
-        return View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(-1, dp(dpHeight))
-        }
-    }
+    private fun spacer(dpHeight: Int): View = View(this).apply { layoutParams = LinearLayout.LayoutParams(-1, dp(dpHeight)) }
 
-    private fun dp(value: Int): Int {
-        return (value * resources.displayMetrics.density).toInt()
-    }
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
-        stopHeartbeatLoop()
+        stopLoops()
         networkExecutor.shutdownNow()
+        jobExecutor.shutdownNow()
         super.onDestroy()
     }
 }
