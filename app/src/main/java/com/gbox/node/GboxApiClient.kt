@@ -59,6 +59,35 @@ class GboxApiClient(private val context: Context) {
         return postJson("/nodes/heartbeat", payload)
     }
 
+    fun pollNextJob(key: String, deviceId: String): ApiResult {
+        val payload = JSONObject().apply {
+            put("key", key)
+            put("device_id", deviceId)
+        }
+        return postJson("/nodes/jobs/next", payload)
+    }
+
+    fun completeJob(
+        key: String,
+        deviceId: String,
+        jobId: String,
+        success: Boolean,
+        result: JSONObject,
+        error: String,
+        durationMs: Long
+    ): ApiResult {
+        val payload = JSONObject().apply {
+            put("key", key)
+            put("device_id", deviceId)
+            put("job_id", jobId)
+            put("success", success)
+            put("result", result)
+            put("error", error)
+            put("duration_ms", durationMs)
+        }
+        return postJson("/nodes/jobs/complete", payload)
+    }
+
     private fun postJson(path: String, payload: JSONObject): ApiResult {
         if (!hasInternetConnection()) {
             return ApiResult.Error("Sem conexão com a internet. Verifique o Wi-Fi ou dados móveis.")
@@ -127,20 +156,15 @@ class GboxApiClient(private val context: Context) {
         if (rawBody.isBlank()) return null
         return try {
             val json = JSONObject(rawBody)
-            if (!json.has("detail")) {
-                return rawBody.take(180)
-            }
+            if (!json.has("detail")) return rawBody.take(180)
             val detail = json.get("detail")
             when (detail) {
                 is String -> detail
                 is JSONArray -> {
                     val messages = mutableListOf<String>()
                     for (i in 0 until detail.length()) {
-                        val item = detail.optJSONObject(i)
-                        val msg = item?.optString("msg")
-                        if (!msg.isNullOrBlank()) {
-                            messages.add(msg)
-                        }
+                        val msg = detail.optJSONObject(i)?.optString("msg")
+                        if (!msg.isNullOrBlank()) messages.add(msg)
                     }
                     if (messages.isNotEmpty()) messages.joinToString("; ") else rawBody.take(180)
                 }
